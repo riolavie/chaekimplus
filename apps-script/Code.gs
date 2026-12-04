@@ -26,7 +26,7 @@ const CONTACT_EMAIL = 'riolavie0516@naver.com';
 const SESSION_DAYS = 30;
 
 // 서버 코드 버전. 앱이 이 값으로 서버 코드 업데이트가 필요한지 판단합니다.
-const SERVER_VERSION = 18;
+const SERVER_VERSION = 19;
 
 const LOGIN_MAX_FAILS = 5;     // 교사 비밀번호를 연속으로 틀리면
 const LOGIN_LOCK_MINUTES = 10; // 이 시간 동안 로그인 잠금
@@ -266,7 +266,7 @@ const ACTIONS = {
   // 관리자: 테스트 메일 보내기 (관리자 알림 주소로)
   adminTestMail(req) {
     const me = adminAuth_(req);
-    const list = adminEmails_();
+    const list = notifyEmails_().slice();
     if (list.indexOf(me) < 0) list.push(me);
     return {
       results: list.map(to => Object.assign({ to }, sendMail_(to, '[책임플러스] 테스트 메일',
@@ -307,7 +307,8 @@ const ACTIONS = {
       mailQuota: quota,
       admins: adminEmails_(),
       signupCode: !!settings_().signupCode,
-      settings: { adminEmails: settings_().adminEmails, signupCode: settings_().signupCode, stored: settings_().stored },
+      settings: { adminEmails: settings_().adminEmails, signupCode: settings_().signupCode,
+        notifyEmails: settings_().notifyEmails, stored: settings_().stored },
       counts: {
         teachers: teachers.filter(t => !t.status || t.status === 'approved').length,
         pending: teachers.filter(t => t.status === 'pending').length,
@@ -344,6 +345,7 @@ const ACTIONS = {
       })),
       sheets: Object.keys(SHEETS).map(n => ({ name: n, rows: Math.max(0, sheet_(n).getLastRow() - 1) })),
       adminEmails: adminEmails_(),
+      notifyEmails: notifyEmails_(),
       mailLog: rows_('MailLog').slice(-15).reverse().map(m => ({ sentAt: m.sentAt, to: m.to, subject: m.subject, result: m.result })),
     };
   },
@@ -415,7 +417,10 @@ const ACTIONS = {
     if (list.some(e => !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e))) fail_('관리자 아이디는 이메일 형식이어야 합니다.', 'BAD');
     if (list.indexOf(me) < 0) fail_('관리자 목록에 지금 로그인한 본인 아이디(' + me + ')가 있어야 합니다.', 'BAD');
     const signupCode = String(req.signupCode || '').trim().slice(0, 40);
+    const notify = (req.notifyEmails || []).map(normEmail_).filter(Boolean);
+    if (notify.some(e => !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e))) fail_('알림 받을 메일 주소 형식이 올바르지 않습니다.', 'BAD');
     const props = PropertiesService.getScriptProperties();
+    props.setProperty('NOTIFY_EMAILS', JSON.stringify(notify));
     props.setProperty('ADMIN_EMAILS', JSON.stringify(list));
     props.setProperty('SIGNUP_CODE', signupCode);
     return { settings: settings_() };
@@ -814,10 +819,16 @@ function checkApproved_(t) {
   if (t.status === 'rejected') fail_('가입이 승인되지 않은 계정입니다. 관리자에게 문의해 주세요. (' + CONTACT_EMAIL + ')', 'BAD');
 }
 
-// 관리자 알림을 받는 주소: ADMIN_EMAILS, 비어 있으면 가장 먼저 가입한 교사
+// 관리자 아이디: 설정값, 비어 있으면 가장 먼저 가입한 교사
 function adminEmails_() {
   const list = settings_().adminEmails;
   return list.length ? list : rows_('Teachers').slice(0, 1).map(t => t.email);
+}
+
+// 승인 요청 알림을 받는 메일: 관리자 콘솔에서 정한 주소, 없으면 관리자 아이디
+function notifyEmails_() {
+  const list = settings_().notifyEmails;
+  return list.length ? list : adminEmails_();
 }
 
 // 서버 설정: 스크립트 속성(관리자 콘솔에서 저장, 코드에 드러나지 않음) → 없으면 코드 맨 위 상수
@@ -828,6 +839,7 @@ function settings_() {
   return {
     adminEmails: (props.ADMIN_EMAILS != null ? parseJson_(props.ADMIN_EMAILS, []) : ADMIN_EMAILS).map(normEmail_).filter(Boolean),
     signupCode: props.SIGNUP_CODE != null ? props.SIGNUP_CODE : SIGNUP_CODE,
+    notifyEmails: parseJson_(props.NOTIFY_EMAILS, []).map(normEmail_).filter(Boolean),
     stored,
   };
 }
@@ -898,7 +910,7 @@ function sendApprovalMail_(t, code, cls, appUrl) {
 }
 
 function notifyAdmins_(subject, body) {
-  adminEmails_().forEach(to => sendMail_(to, subject, body));
+  notifyEmails_().forEach(to => sendMail_(to, subject, body));
 }
 
 // 메일 보내기 + 기록. 실패해도 앱 동작은 멈추지 않음

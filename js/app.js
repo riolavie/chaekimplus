@@ -1,7 +1,7 @@
 'use strict';
 
 // 화면 아래에 표시되는 앱 버전 (sw.js 의 CACHE 버전과 함께 올려주세요)
-const APP_VERSION = 'v20 (2026.12.04)';
+const APP_VERSION = 'v21 (2026.12.04)';
 const APP_VER = APP_VERSION.split(' ')[0];
 
 const SCALE = CONFIG.SCALE; // 높은 점수부터
@@ -1569,6 +1569,8 @@ async function viewAdminConsole(tab = 'overview') {
           ${d.settings ? `<form id="setForm">
             <label>관리자 아이디 <span class="muted small">(쉼표로 여러 명, 본인 포함)</span>
               <input name="admins" value="${esc((d.settings.adminEmails.length ? d.settings.adminEmails : d.admins).join(', '))}"></label>
+            <label>승인 요청 알림 받을 메일 <span class="muted small">(쉼표로 여러 개, 비우면 관리자 아이디로)</span>
+              <input name="notify" type="text" value="${esc((d.settings.notifyEmails || []).join(', '))}" placeholder="예: myname@gmail.com" autocomplete="off"></label>
             <label>가입 코드 <span class="muted small">(비우면 코드 없이 가입 신청 가능)</span>
               <input name="signupCode" value="${esc(d.settings.signupCode)}" autocomplete="off" placeholder="예: saida-2026"></label>
             <p class="form-error" hidden></p>
@@ -1582,9 +1584,9 @@ async function viewAdminConsole(tab = 'overview') {
       </div>
       <section class="card" id="mailCard">
         <h3>📧 메일 알림 점검</h3>
-        <p class="muted small">가입 승인 요청 메일은 아래 <b>관리자 알림 주소</b>로 갑니다. 메일은 Apps Script를 배포한 Google 계정에서 보내집니다.</p>
+        <p class="muted small">가입 승인 요청 메일은 아래 <b>알림 받는 주소</b>로 갑니다. (🔐 서버 설정에서 바꿀 수 있어요) 메일은 Apps Script를 배포한 Google 계정에서 보내집니다.</p>
         <ul class="list compact">
-          <li><span>관리자 알림 주소</span><b>${esc((d.adminEmails || d.admins).join(', '))}</b></li>
+          <li><span>알림 받는 주소</span><b>${esc((d.notifyEmails || d.adminEmails || d.admins).join(', '))}</b></li>
           <li><span>오늘 남은 발송량</span><b>${d.mailQuota == null ? '<span class="danger">확인 불가 (메일 권한 없음)</span>' : d.mailQuota + '통'}</b></li>
         </ul>
         <div class="actions left"><button class="btn sm primary" id="testMail">📨 테스트 메일 보내기</button></div>
@@ -1598,7 +1600,7 @@ async function viewAdminConsole(tab = 'overview') {
         </table></div>` : '<p class="muted small">아직 기록이 없습니다. (서버 코드 17부터 기록됩니다)</p>'}
         <details class="small"><summary><b>메일이 안 올 때 확인할 것</b></summary>
           <ol>
-            <li><b>받는 주소</b>: 위 관리자 알림 주소가 실제로 쓰는 메일함인지 확인하세요. 아니라면 Apps Script 코드 맨 위 <code>ADMIN_EMAILS</code>에 받을 주소(관리자 교사 아이디)를 적고 <b>새 버전</b>으로 배포하세요.</li>
+            <li><b>받는 주소</b>: 위 알림 받는 주소가 실제로 쓰는 메일함인지 확인하세요. 아니라면 🔐 서버 설정의 <b>승인 요청 알림 받을 메일</b>에 받을 주소를 적고 저장하세요.</li>
             <li><b>메일 권한</b>: 발송량이 "확인 불가"이거나 기록에 "실패: …권한(authorization)…"이 보이면, Apps Script 편집기에서 <code>setup</code>을 한 번 실행하고 권한을 <b>허용</b>한 뒤 새 버전으로 배포하세요.</li>
             <li><b>스팸함</b>: 기록은 "성공"인데 메일이 없으면 스팸함·프로모션함을 확인하고, 보낸 사람을 연락처에 추가하세요. (네이버 메일은 스팸함으로 가는 경우가 많습니다)</li>
             <li><b>발송 한도</b>: 일반 Google 계정은 하루 약 100통까지 보낼 수 있습니다.</li>
@@ -1622,7 +1624,8 @@ async function viewAdminConsole(tab = 'overview') {
         formError(sf);
         try {
           await api('adminSaveSettings', { token: state.teacher.token,
-            adminEmails: sf.admins.value.split(/[,\s]+/).filter(Boolean), signupCode: sf.signupCode.value.trim() });
+            adminEmails: sf.admins.value.split(/[,\s]+/).filter(Boolean), signupCode: sf.signupCode.value.trim(),
+            notifyEmails: sf.notify.value.split(/[,\s]+/).filter(Boolean) });
           toast('서버 설정을 저장했습니다.', 'ok');
           viewAdminConsole('system');
         } catch (err) {
