@@ -490,6 +490,9 @@ a.btn { text-decoration: none; }
 
 .clickable { cursor: pointer; text-decoration: underline dotted; }
 
+.big-code { font-size: 1.3rem; letter-spacing: .15em; }
+#pendingBox textarea { margin: 6px 0 8px; }
+
 @media (max-width: 920px) {
   .admin-tiles { grid-template-columns: repeat(2, 1fr); }
   .admin-grid { grid-template-columns: 1fr; }

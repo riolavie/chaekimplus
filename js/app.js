@@ -1,7 +1,7 @@
 'use strict';
 
 // 화면 아래에 표시되는 앱 버전 (sw.js 의 CACHE 버전과 함께 올려주세요)
-const APP_VERSION = 'v19 (2026.12.04)';
+const APP_VERSION = 'v20 (2026.12.04)';
 const APP_VER = APP_VERSION.split(' ')[0];
 
 const SCALE = CONFIG.SCALE; // 높은 점수부터
@@ -926,8 +926,21 @@ function viewTeacherLogin(signup = false) {
       <label>비밀번호<input name="password" type="password" required minlength="6" autocomplete="${signup ? 'new-password' : 'current-password'}"></label>
       ${signup ? `
         <label>비밀번호 확인<input name="password2" type="password" required minlength="6" autocomplete="new-password"></label>
-        <label>가입 코드 <span class="muted small">(관리자가 정한 경우에만)</span><input name="signupCode"></label>` : ''}
+        <div class="row2 even">
+          <label>소속 학교<input name="school" required maxlength="60" placeholder="예: 사이다초등학교"></label>
+          <label>담당 학년·반<input name="classInfo" required maxlength="40" placeholder="예: 6학년 1반"></label>
+        </div>
+        <label>관리자에게 남길 말 <span class="muted small">(선택)</span><textarea name="message" rows="2" maxlength="300" placeholder="예: 6학년 1반 담임입니다. 승인 부탁드립니다."></textarea></label>
+        <label>가입 코드 <span class="muted small">(관리자가 정한 경우에만)</span><input name="signupCode"></label>
+        <p class="hint">가입하면 관리자에게 승인 요청이 갑니다. 승인되면 <b>학급 코드</b>와 <b>승인 코드</b>가 아이디(이메일)로 옵니다.</p>` : `
+        <label id="codeWrap" hidden>승인 코드 <span class="muted small">(승인 메일의 6자리 숫자)</span>
+          <input name="approvalCode" inputmode="numeric" maxlength="6" class="code-input" autocomplete="one-time-code" placeholder="000000"></label>`}
       <p class="form-error" hidden></p>
+      <div id="pendingBox" hidden class="notice">
+        <p>아직 관리자가 승인하지 않았어요. 필요하면 관리자에게 승인 요청을 다시 보낼 수 있어요.</p>
+        <textarea id="reqMsg" rows="2" maxlength="300" placeholder="관리자에게 남길 말 (선택)"></textarea>
+        <button type="button" class="btn sm" id="reqAgain">📨 관리자에게 승인 요청 다시 보내기</button>
+      </div>
       <button class="btn primary block">${signup ? '가입하기' : '로그인'}</button>
       <div class="split">
         <button type="button" class="link" id="back">← 처음으로</button>
@@ -940,6 +953,18 @@ function viewTeacherLogin(signup = false) {
   f.querySelector('#back').onclick = viewHome;
   f.querySelector('#toggle').onclick = () => viewTeacherLogin(!signup);
   if (!signup) f.querySelector('#forgot').onclick = () => viewForgot(f.email.value.trim());
+  const ra = f.querySelector('#reqAgain');
+  ra.onclick = () => busy(ra, async () => {
+    try {
+      await api('requestApproval', { email: f.email.value.trim().toLowerCase(), password: f.password.value,
+        message: f.querySelector('#reqMsg').value.trim(), appUrl: appAddress() });
+      formError(f);
+      toast('관리자에게 승인 요청을 다시 보냈어요.', 'ok');
+      f.querySelector('#pendingBox').hidden = true;
+    } catch (err) {
+      toast(isNetErr(err) ? '인터넷에 연결된 상태에서 보낼 수 있어요.' : err.message, 'warn');
+    }
+  });
   f.onsubmit = e => {
     e.preventDefault();
     busy(f.querySelector('.primary'), async () => {
@@ -948,11 +973,22 @@ function viewTeacherLogin(signup = false) {
       const password = f.password.value;
       if (signup && password !== f.password2.value) return formError(f, '비밀번호가 서로 다릅니다.');
       let r;
+      f.querySelector('#pendingBox').hidden = true;
       try {
         r = signup
-          ? await api('signup', { email, password, name: f.name.value.trim(), signupCode: f.signupCode.value.trim(), appUrl: appAddress() })
-          : await api('login', { email, password });
+          ? await api('signup', { email, password, name: f.name.value.trim(), signupCode: f.signupCode.value.trim(),
+              school: f.school.value.trim(), classInfo: f.classInfo.value.trim(), message: f.message.value.trim(), appUrl: appAddress() })
+          : await api('login', { email, password, approvalCode: f.approvalCode.value.trim() });
       } catch (err) {
+        if (!signup && err.code === 'NEED_CODE') {
+          f.querySelector('#codeWrap').hidden = false;
+          f.approvalCode.focus();
+          return formError(f, err.message);
+        }
+        if (!signup && err.code === 'PENDING') {
+          f.querySelector('#pendingBox').hidden = false;
+          return formError(f, err.message);
+        }
         if (signup || !isNetErr(err)) return formError(f, err.message);
         return offlineLogin(f, email, password);
       }
@@ -970,7 +1006,9 @@ function viewSignupPending(r) {
       <p class="role-icon">📨</p>
       <h2>가입 신청이 완료되었습니다</h2>
       <p>${esc(r.name)} 선생님(${esc(r.email)})의 가입 신청을 관리자에게 보냈습니다.</p>
-      <p class="muted">관리자가 승인하면 로그인할 수 있어요. 승인되면 아이디로 안내 메일이 갑니다.</p>
+      <p class="muted">관리자가 승인하면 <b>학급 코드</b>와 <b>승인 코드</b>가 아이디(이메일)로 옵니다.<br>
+        처음 로그인할 때 승인 코드를 한 번 입력하면 바로 시작할 수 있어요.</p>
+      <p class="muted small">승인이 늦어지면 로그인 화면에서 <b>승인 요청 다시 보내기</b>를 할 수 있어요.</p>
       <button class="btn primary" id="toLogin">로그인 화면으로</button>
     </section>`);
   document.getElementById('toLogin').onclick = () => viewTeacherLogin();
@@ -1159,6 +1197,8 @@ async function viewTeacherHome(refresh = true) {
           ${m.winners.length ? m.winners.map(w => `<span class="chip">${medal(w.rank)} ${esc(w.no)}번 ${esc(w.name)} <small>${w.avg.toFixed(2)}</small></span>`).join('')
             : `<span class="muted small">— ${m.count ? `최소 ${c.evalMinChecks}회 평가받은 학생이 아직 없어요` : '아직 평가 기록이 없어요'}</span>`}
         </div>
+        ${c.students.length ? '' : `<p class="notice small">👋 관리자가 만들어 둔 학급이에요. <b>학반 설정</b>에서 학생 명단 → 역할 → 배정을 입력해 주세요.
+          <button class="btn sm primary" data-act="setup" data-code="${esc(c.classCode)}">학반 설정 시작</button></p>`}
         <p class="card-links"><button class="link sm" data-act="pins" data-code="${esc(c.classCode)}">🔑 학생 비밀번호 관리</button></p>
         <div class="card-actions four">
           <button class="btn primary" data-act="eval" data-code="${esc(c.classCode)}">🏆 월별 우수 학생</button>
@@ -1423,7 +1463,10 @@ async function viewAdminConsole(tab = 'overview') {
       <section class="card">
         <h3>승인 대기 <span class="muted small">${pending.length}명</span></h3>
         ${pending.length ? `<ul class="list">${pending.map(t => `<li>
-          <div><b>${esc(t.name)}</b> <span class="muted small">${esc(t.email)}</span><br><span class="muted small">신청일 ${fmtDate(t.createdAt)}</span></div>
+          <div><b>${esc(t.name)}</b> <span class="muted small">${esc(t.email)}</span><br>
+            <span class="small">🏫 ${esc(t.school || '학교 미입력')} · ${esc(t.classInfo || '학급 미입력')}</span><br>
+            ${t.message ? `<span class="small">💬 ${esc(t.message)}</span><br>` : ''}
+            <span class="muted small">신청일 ${fmtDate(t.createdAt)}${t.lastRequestAt && t.lastRequestAt !== t.createdAt ? ` · 최근 요청 ${fmtTime(t.lastRequestAt)}` : ''}</span></div>
           <span class="row-actions">
             <button class="btn sm primary" data-ok="${esc(t.email)}" data-name="${esc(t.name)}">승인</button>
             <button class="btn sm ghost" data-no="${esc(t.email)}" data-name="${esc(t.name)}">거절</button>
@@ -1432,10 +1475,14 @@ async function viewAdminConsole(tab = 'overview') {
       <section class="card">
         <h3>승인된 교사 <span class="muted small">${approved.length}명</span></h3>
         <div class="table-wrap"><table>
-          <thead><tr><th>이름</th><th>아이디</th><th>가입일</th><th>최근 로그인</th><th class="num">학급</th></tr></thead>
+          <thead><tr><th>이름</th><th>아이디</th><th>학교 · 학급</th><th>가입일</th><th>최근 로그인</th><th class="num">학급</th><th>상태</th></tr></thead>
           <tbody>${approved.map(t => `<tr><td class="nowrap">${esc(t.name)} ${t.isAdmin ? '<span class="tag">관리자</span>' : ''}</td>
-            <td>${esc(t.email)}</td><td class="nowrap">${fmtDate(t.createdAt)}</td><td class="nowrap">${fmtDate(t.lastLogin)}</td>
-            <td class="num">${t.classes}</td></tr>`).join('')}</tbody>
+            <td>${esc(t.email)}</td><td class="small">${esc([t.school, t.classInfo].filter(Boolean).join(' · '))}</td>
+            <td class="nowrap">${fmtDate(t.createdAt)}</td><td class="nowrap">${fmtDate(t.lastLogin)}</td>
+            <td class="num">${t.classes}</td>
+            <td class="nowrap">${t.needsCode ? `<span class="status wait">승인 코드 입력 전</span> <button class="btn sm ghost" data-reissue="${esc(t.email)}" data-name="${esc(t.name)}">코드 다시 발급</button>` : ''}
+              ${t.locked ? `<span class="status wait">🔒 로그인 잠김</span> <button class="btn sm ghost" data-unlock="${esc(t.email)}">잠금 풀기</button>` : ''}
+              ${!t.needsCode && !t.locked ? '<span class="status sent">사용 중</span>' : ''}</td></tr>`).join('')}</tbody>
         </table></div>
       </section>
       ${rejected.length ? `<section class="card">
@@ -1447,14 +1494,38 @@ async function viewAdminConsole(tab = 'overview') {
       const msg = status === 'approved' ? `${name} 선생님의 가입을 승인할까요?` : `${name} 선생님의 가입을 거절할까요?\n거절하면 이 계정으로 로그인할 수 없습니다.`;
       if (!confirm(msg)) return;
       try {
-        await api('adminSetTeacherStatus', { token: state.teacher.token, email, status, appUrl: appAddress() });
-        toast(status === 'approved' ? `${name} 선생님을 승인했습니다.` : `${name} 선생님의 가입을 거절했습니다.`, 'ok');
+        const r = await api('adminSetTeacherStatus', { token: state.teacher.token, email, status, appUrl: appAddress() });
         viewAdminConsole('teachers');
+        if (status === 'approved') showCodeResult(name, r);
+        else toast(`${name} 선생님의 가입을 거절했습니다.`, 'ok');
       } catch (e) {
         toast(isNetErr(e) ? '인터넷에 연결된 상태에서 할 수 있어요.' : e.message, 'warn');
       }
     };
+    // 승인 결과: 메일을 못 받았을 때 직접 알려줄 수 있도록 코드를 보여줌
+    const showCodeResult = (name, r) => openDialog(`
+      <h3>✅ ${esc(name)} 선생님 승인 완료</h3>
+      <p>${r.mailed ? '아래 내용을 승인 메일로 보냈습니다.' : '<b class="danger">메일을 보내지 못했습니다.</b> 아래 내용을 선생님께 직접 알려 주세요.'}</p>
+      <ul class="list compact">
+        <li><span>승인 코드 <span class="muted small">(첫 로그인 때 한 번 입력)</span></span><b class="mono big-code">${esc(r.approvalCode)}</b></li>
+        ${r.classCode ? `<li><span>학급 코드 ${r.className ? `<span class="muted small">(${esc(r.className)})</span>` : ''}</span><b class="mono big-code">${esc(r.classCode)}</b></li>` : ''}
+      </ul>
+      <p class="muted small">승인 코드는 보안을 위해 이 창을 닫으면 다시 볼 수 없어요. 필요하면 「코드 다시 발급」을 누르세요.</p>`);
     body.querySelectorAll('[data-ok]').forEach(b => b.onclick = () => setStatus(b.dataset.ok, 'approved', b.dataset.name));
+    body.querySelectorAll('[data-reissue]').forEach(b => b.onclick = async () => {
+      if (!confirm(`${b.dataset.name} 선생님의 승인 코드를 새로 발급할까요? 예전 코드는 쓸 수 없게 됩니다.`)) return;
+      try {
+        const r = await api('adminReissueCode', { token: state.teacher.token, email: b.dataset.reissue, appUrl: appAddress() });
+        showCodeResult(b.dataset.name, r);
+      } catch (e) { toast(isNetErr(e) ? '인터넷에 연결된 상태에서 할 수 있어요.' : e.message, 'warn'); }
+    });
+    body.querySelectorAll('[data-unlock]').forEach(b => b.onclick = async () => {
+      try {
+        await api('adminUnlockTeacher', { token: state.teacher.token, email: b.dataset.unlock });
+        toast('로그인 잠금을 풀었습니다.', 'ok');
+        viewAdminConsole('teachers');
+      } catch (e) { toast(isNetErr(e) ? '인터넷에 연결된 상태에서 할 수 있어요.' : e.message, 'warn'); }
+    });
     body.querySelectorAll('[data-no]').forEach(b => b.onclick = () => setStatus(b.dataset.no, 'rejected', b.dataset.name));
   }
 
@@ -1494,14 +1565,19 @@ async function viewAdminConsole(tab = 'overview') {
           <div class="actions left"><button class="btn sm ghost" id="goServer">⚙️ 서버 연결</button><button class="btn sm ghost" id="forceUpdate">최신 버전으로 업데이트</button></div>
         </section>
         <section class="card">
-          <h3>서버 설정</h3>
-          <ul class="list compact">
-            <li><span>관리자</span><b>${esc(d.admins.join(', '))}</b></li>
-            <li><span>가입 코드</span><b>${d.signupCode ? '사용 중' : '사용 안 함'}</b></li>
-            <li><span>오늘 남은 메일 발송</span><b>${d.mailQuota == null ? '–' : d.mailQuota + '통'}</b></li>
-          </ul>
+          <h3>🔐 서버 설정 <span class="muted small">(비공개 저장)</span></h3>
+          ${d.settings ? `<form id="setForm">
+            <label>관리자 아이디 <span class="muted small">(쉼표로 여러 명, 본인 포함)</span>
+              <input name="admins" value="${esc((d.settings.adminEmails.length ? d.settings.adminEmails : d.admins).join(', '))}"></label>
+            <label>가입 코드 <span class="muted small">(비우면 코드 없이 가입 신청 가능)</span>
+              <input name="signupCode" value="${esc(d.settings.signupCode)}" autocomplete="off" placeholder="예: saida-2026"></label>
+            <p class="form-error" hidden></p>
+            <button class="btn sm primary">저장</button>
+          </form>
+          <p class="hint">${d.settings.stored ? '✅ 코드 밖(스크립트 속성)에 안전하게 저장되어 있어요. 서버 코드를 새로 붙여넣어도 그대로 유지됩니다.'
+            : '⚠️ 지금은 서버 코드 맨 위의 값을 쓰고 있어요. 여기서 한 번 저장하면 코드 밖에 비공개로 보관됩니다.'}</p>`
+          : '<p class="muted">서버 코드를 18 이상으로 업데이트하면 여기서 설정할 수 있어요.</p>'}
           ${d.sheetUrl ? `<a class="btn sm" href="${esc(d.sheetUrl)}" target="_blank" rel="noopener">📄 데이터 스프레드시트 열기</a>` : ''}
-          <p class="hint">관리자·가입 코드는 Apps Script 코드 맨 위의 <code>ADMIN_EMAILS</code>, <code>SIGNUP_CODE</code>에서 바꿉니다. 바꾼 뒤 <b>배포 관리 → 새 버전</b>으로 배포하세요.</p>
         </section>
       </div>
       <section class="card" id="mailCard">
@@ -1539,6 +1615,21 @@ async function viewAdminConsole(tab = 'overview') {
       </section>`;
     body.querySelector('#goServer').onclick = () => viewServer();
     body.querySelector('#forceUpdate').onclick = forceUpdate;
+    const sf = body.querySelector('#setForm');
+    if (sf) sf.onsubmit = e => {
+      e.preventDefault();
+      busy(sf.querySelector('.primary'), async () => {
+        formError(sf);
+        try {
+          await api('adminSaveSettings', { token: state.teacher.token,
+            adminEmails: sf.admins.value.split(/[,\s]+/).filter(Boolean), signupCode: sf.signupCode.value.trim() });
+          toast('서버 설정을 저장했습니다.', 'ok');
+          viewAdminConsole('system');
+        } catch (err) {
+          formError(sf, isNetErr(err) ? '인터넷에 연결된 상태에서 저장할 수 있어요.' : err.message);
+        }
+      });
+    };
     const tm = body.querySelector('#testMail');
     tm.onclick = () => busy(tm, async () => {
       const out = body.querySelector('#testResult');

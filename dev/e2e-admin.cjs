@@ -60,7 +60,7 @@ const post = body => fetch(B + 'api', { method: 'POST', body: JSON.stringify(bod
   log('교사 탭 배지:', await t.textContent('[data-badge="teachers"]'));
   await t.screenshot({ path: `${OUT}/admin-overview.png`, fullPage: true });
   await t.click('[data-atab=teachers]'); await t.waitForSelector('[data-ok]');
-  await t.click('[data-ok="new@s.kr"]'); await t.waitForTimeout(800);
+  await t.click('[data-ok="new@s.kr"]'); await t.waitForSelector('dialog[open] .big-code'); await t.click('#dlgClose');
   log('승인 후 대기:', await t.locator('[data-no]').count());
   await t.click('[data-atab=classes]'); await t.waitForSelector('#classRows');
   log('학급 탭:', (await t.locator('#classRows tr').first().textContent()).replace(/\s+/g, ' ').trim());
@@ -72,6 +72,9 @@ const post = body => fetch(B + 'api', { method: 'POST', body: JSON.stringify(bod
   // 비관리자는 콘솔 접근 불가
   const [, n] = await page();
   await n.goto(B); await n.click('#goTeacher'); await n.fill('[name=email]', 'new@s.kr'); await n.fill('[name=password]', 'pass1234'); await n.click('.primary');
+  await n.waitForSelector('#codeWrap:not([hidden])');
+  const code = (await (await fetch(B + '__mail')).json()).subject.match(/\d{6}/)[0];
+  await n.fill('[name=approvalCode]', code); await n.click('.primary');
   await n.waitForSelector('.welcome'); await n.goto(B + '#admin'); await n.waitForSelector('.welcome');
   log('비관리자 #admin → 교사 화면으로:', await n.locator('.admin-head').count() === 0);
 

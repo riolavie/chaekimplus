@@ -23,7 +23,8 @@ const names = ['김하늘', '이바다', '박구름', '최산', '정들', '한�
   const t = await page();
   await t.goto(B); await t.click('#goTeacher'); await t.click('#toggle');
   await t.fill('[name=name]', '홍길동'); await t.fill('[name=email]', email);
-  await t.fill('[name=password]', 'secret123'); await t.fill('[name=password2]', 'secret123'); await t.click('.primary');
+  await t.fill('[name=password]', 'secret123'); await t.fill('[name=password2]', 'secret123');
+  await t.fill('[name=school]', '사이다초'); await t.fill('[name=classInfo]', '3학년 2반'); await t.click('.primary');
   const pending = await t.waitForSelector('.welcome, #toLogin').then(e => e.getAttribute('id'));
   if (pending === 'toLogin') throw new Error('테스트 서버를 새로 켜고 실행하세요 (첫 교사가 관리자여야 함)');
   await t.click('#newClass');

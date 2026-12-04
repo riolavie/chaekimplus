@@ -11,6 +11,7 @@
 
 // 교사 회원가입 코드. 비워두면 URL을 아는 누구나 교사로 가입할 수 있습니다.
 // 예: const SIGNUP_CODE = 'our-school-2026';
+// ※ 관리자 콘솔 ⚙️ 시스템에서 정하면 코드 밖(스크립트 속성)에 비공개로 저장되고, 그 값이 우선합니다. (권장)
 const SIGNUP_CODE = '';
 
 // 최고 관리자 교사 아이디(이메일 형식). 새로 가입한 교사는 관리자가 승인해야 로그인할 수 있습니다.
@@ -25,11 +26,17 @@ const CONTACT_EMAIL = 'riolavie0516@naver.com';
 const SESSION_DAYS = 30;
 
 // 서버 코드 버전. 앱이 이 값으로 서버 코드 업데이트가 필요한지 판단합니다.
-const SERVER_VERSION = 17;
+const SERVER_VERSION = 18;
+
+const LOGIN_MAX_FAILS = 5;     // 교사 비밀번호를 연속으로 틀리면
+const LOGIN_LOCK_MINUTES = 10; // 이 시간 동안 로그인 잠금
+const REQUEST_GAP_MINUTES = 60; // 승인 요청 다시 보내기 간격
 
 const SHEETS = {
   // status: '' 또는 approved = 승인됨, pending = 승인 대기, rejected = 거절됨
-  Teachers: ['email', 'name', 'salt', 'hash', 'createdAt', 'status', 'decidedAt', 'decidedBy'],
+  // approvalHash: 승인 메일의 승인 코드(해시). 첫 로그인 때 입력하면 verified = 1
+  Teachers: ['email', 'name', 'salt', 'hash', 'createdAt', 'status', 'decidedAt', 'decidedBy',
+             'school', 'classInfo', 'message', 'lastRequestAt', 'approvalHash', 'verified', 'fails', 'lockedUntil'],
   Sessions: ['token', 'email', 'expiresAt'],
   Classes: ['classCode', 'className', 'teacherEmail', 'inspectors', 'tasksJson', 'updatedAt',
             'studentsJson', 'settingsJson', 'rolesChangedAt', 'roleMonthsJson'],
@@ -122,7 +129,8 @@ const ACTIONS = {
   ping: () => ({ time: new Date().toISOString(), version: SERVER_VERSION }),
 
   signup(req) {
-    if (SIGNUP_CODE && req.signupCode !== SIGNUP_CODE) fail_('가입 코드가 올바르지 않습니다.', 'BAD');
+    const signupCode = settings_().signupCode;
+    if (signupCode && req.signupCode !== signupCode) fail_('가입 코드가 올바르지 않습니다.', 'BAD');
     const email = normEmail_(req.email);
     const name = String(req.name || '').trim();
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) fail_('아이디는 이메일 형식이어야 합니다.', 'BAD');
@@ -133,13 +141,14 @@ const ACTIONS = {
     const now = new Date().toISOString();
     // 관리자 본인(또는 서버의 첫 교사)은 바로 승인, 그 밖에는 승인 대기
     const first = rows_('Teachers').length === 0;
-    const auto = first || ADMIN_EMAILS.map(normEmail_).indexOf(email) >= 0;
-    sheet_('Teachers').appendRow([email, name, salt, hash_(req.password, salt), now,
-      auto ? 'approved' : 'pending', auto ? now : '', auto ? 'auto' : '']);
+    const auto = first || settings_().adminEmails.indexOf(email) >= 0;
+    const t = { email, name, salt, hash: hash_(req.password, salt), createdAt: now,
+      status: auto ? 'approved' : 'pending', decidedAt: auto ? now : '', decidedBy: auto ? 'auto' : '',
+      school: clip_(req.school, 60), classInfo: clip_(req.classInfo, 40), message: clip_(req.message, 300),
+      lastRequestAt: auto ? '' : now, verified: auto ? '1' : '' };
+    saveTeacher_(t, {});
     if (!auto) {
-      notifyAdmins_('[책임플러스] 교사 가입 승인 요청: ' + name,
-        name + ' 선생님(' + email + ')이 가입을 신청했습니다.\n앱에서 교사로 로그인한 뒤 「교사 가입 관리」에서 승인 또는 거절해 주세요.' +
-        (req.appUrl ? '\n\n앱 주소: ' + req.appUrl : ''));
+      notifyApprovalRequest_(t, req.appUrl, false);
       return { pending: true, email, name };
     }
     return { email, name, token: newSession_(email), classes: [], isAdmin: isAdmin_(email) };
@@ -147,10 +156,31 @@ const ACTIONS = {
 
   login(req) {
     const email = normEmail_(req.email);
-    const t = findTeacher_(email);
-    if (!t || hash_(req.password, t.salt) !== t.hash) fail_('아이디 또는 비밀번호가 올바르지 않습니다.', 'BAD');
+    const t = checkTeacherPassword_(email, req.password);
     checkApproved_(t);
+    // 승인 후 첫 로그인: 승인 메일의 승인 코드로 본인 확인
+    if (t.approvalHash && t.verified !== '1') {
+      const code = String(req.approvalCode || '').trim();
+      if (!code) fail_('승인 메일로 받은 승인 코드 6자리를 입력해 주세요.', 'NEED_CODE');
+      if (hash_(code, email) !== t.approvalHash) fail_('승인 코드가 맞지 않습니다. 승인 메일을 다시 확인해 주세요.', 'NEED_CODE');
+      saveTeacher_(t, { verified: '1', approvalHash: '' });
+    }
     return { email, name: t.name, token: newSession_(email), classes: classesOf_(email), isAdmin: isAdmin_(email) };
+  },
+
+  // 승인을 기다리는 교사: 관리자에게 승인 요청 다시 보내기
+  requestApproval(req) {
+    const email = normEmail_(req.email);
+    const t = checkTeacherPassword_(email, req.password);
+    if (t.status !== 'pending') fail_('승인을 기다리는 계정이 아닙니다.', 'BAD');
+    const gap = REQUEST_GAP_MINUTES * 60000;
+    if (t.lastRequestAt && Date.now() - new Date(t.lastRequestAt).getTime() < gap) {
+      const left = Math.ceil((gap - (Date.now() - new Date(t.lastRequestAt).getTime())) / 60000);
+      fail_('승인 요청을 이미 보냈어요. ' + left + '분 뒤에 다시 보낼 수 있습니다.', 'BAD');
+    }
+    saveTeacher_(t, { lastRequestAt: new Date().toISOString(), message: req.message ? clip_(req.message, 300) : t.message });
+    notifyApprovalRequest_(t, req.appUrl, true);
+    return { sent: true };
   },
 
   // 비밀번호 찾기 1단계: 가입된 이메일이면 6자리 인증 코드를 메일로 보냄
@@ -198,6 +228,8 @@ const ACTIONS = {
     setPassword_(email, req.password);
     const t = findTeacher_(email);
     checkApproved_(t);
+    // 메일 인증 코드로 메일함 주인임이 확인되었으므로 승인 코드 확인도 완료
+    if (t.approvalHash && t.verified !== '1') saveTeacher_(t, { verified: '1', approvalHash: '' });
     return { email, name: t.name, token: newSession_(email), classes: classesOf_(email), isAdmin: isAdmin_(email) };
   },
 
@@ -273,8 +305,9 @@ const ACTIONS = {
       serverVersion: SERVER_VERSION,
       sheetUrl,
       mailQuota: quota,
-      admins: ADMIN_EMAILS.length ? ADMIN_EMAILS : teachers.slice(0, 1).map(t => t.email),
-      signupCode: !!SIGNUP_CODE,
+      admins: adminEmails_(),
+      signupCode: !!settings_().signupCode,
+      settings: { adminEmails: settings_().adminEmails, signupCode: settings_().signupCode, stored: settings_().stored },
       counts: {
         teachers: teachers.filter(t => !t.status || t.status === 'approved').length,
         pending: teachers.filter(t => t.status === 'pending').length,
@@ -305,6 +338,9 @@ const ACTIONS = {
         email: t.email, name: t.name, status: t.status || 'approved', createdAt: t.createdAt,
         lastLogin: lastLogin[t.email] || '', isAdmin: isAdmin_(t.email),
         classes: classes.filter(c => c.teacherEmail === t.email).length,
+        school: t.school || '', classInfo: t.classInfo || '', message: t.message || '', lastRequestAt: t.lastRequestAt || '',
+        needsCode: !!t.approvalHash && t.verified !== '1',
+        locked: !!(t.lockedUntil && t.lockedUntil > now.toISOString()),
       })),
       sheets: Object.keys(SHEETS).map(n => ({ name: n, rows: Math.max(0, sheet_(n).getLastRow() - 1) })),
       adminEmails: adminEmails_(),
@@ -329,6 +365,7 @@ const ACTIONS = {
   },
 
   // 관리자: 가입 승인 / 거절
+  // 승인하면 학급을 미리 만들고, 학급 코드와 승인 코드(첫 로그인 본인 확인용)를 메일로 보냄
   adminSetTeacherStatus(req) {
     const admin = adminAuth_(req);
     const status = req.status === 'approved' ? 'approved' : req.status === 'rejected' ? 'rejected' : '';
@@ -336,17 +373,61 @@ const ACTIONS = {
     const t = findTeacher_(normEmail_(req.email));
     if (!t) fail_('교사를 찾을 수 없습니다.', 'NOT_FOUND');
     if (isAdmin_(t.email)) fail_('관리자 계정의 상태는 바꿀 수 없습니다.', 'BAD');
-    sheet_('Teachers').getRange(t._row, 6, 1, 3).setValues([[status, new Date().toISOString(), admin]]);
+    const now = new Date().toISOString();
     if (status === 'rejected') {
+      saveTeacher_(t, { status, decidedAt: now, decidedBy: admin });
       const sessions = sheet_('Sessions');
       rows_('Sessions').filter(x => x.email === t.email)
         .forEach(x => sessions.getRange(x._row, 3).setValue('1970-01-01T00:00:00.000Z'));
+      const sent = sendMail_(t.email, '[책임플러스] 교사 가입 결과 안내',
+        t.name + ' 선생님, 안녕하세요.\n\n책임플러스 교사 가입 신청이 승인되지 않았습니다.\n\n문의: ' + CONTACT_EMAIL);
+      return { email: t.email, status, mailed: sent.ok };
     }
-    const sent = sendMail_(t.email, '[책임플러스] 교사 가입 ' + (status === 'approved' ? '승인 안내' : '결과 안내'),
-      t.name + ' 선생님, 안녕하세요.\n\n' + (status === 'approved'
-        ? '책임플러스 교사 가입이 승인되었습니다. 이제 로그인할 수 있습니다.' + (req.appUrl ? '\n앱 주소: ' + req.appUrl : '')
-        : '책임플러스 교사 가입 신청이 승인되지 않았습니다.') + '\n\n문의: ' + CONTACT_EMAIL);
-    return { email: t.email, status, mailed: sent.ok };
+    const code = newApprovalCode_();
+    saveTeacher_(t, { status, decidedAt: now, decidedBy: admin, approvalHash: hash_(code, t.email), verified: '' });
+    let cls = rows_('Classes').find(c => c.teacherEmail === t.email);
+    if (!cls) {
+      const classCode = uniqueClassCode_();
+      sheet_('Classes').appendRow([classCode, t.classInfo || t.name + ' 선생님 학급', t.email, '', '[]', now,
+        '[]', JSON.stringify({ evalTopN: 3, evalMinChecks: 3, showMemos: false }), '', '{}']);
+      cls = findClass_(classCode);
+    }
+    const sent = sendApprovalMail_(t, code, cls, req.appUrl);
+    return { email: t.email, status, mailed: sent.ok, approvalCode: code, classCode: cls.classCode, className: cls.className };
+  },
+
+  // 관리자: 승인 코드 다시 발급 (메일을 못 받았을 때. 화면에 보이는 코드를 직접 알려줘도 됨)
+  adminReissueCode(req) {
+    adminAuth_(req);
+    const t = findTeacher_(normEmail_(req.email));
+    if (!t || t.status !== 'approved') fail_('승인된 교사가 아닙니다.', 'BAD');
+    const code = newApprovalCode_();
+    saveTeacher_(t, { approvalHash: hash_(code, t.email), verified: '' });
+    const cls = rows_('Classes').find(c => c.teacherEmail === t.email);
+    const sent = sendApprovalMail_(t, code, cls, req.appUrl);
+    return { email: t.email, mailed: sent.ok, approvalCode: code, classCode: cls ? cls.classCode : '' };
+  },
+
+  // 관리자: 서버 설정(관리자 아이디·가입 코드)을 코드 밖 스크립트 속성에 비공개 저장
+  adminSaveSettings(req) {
+    const me = adminAuth_(req);
+    const list = (req.adminEmails || []).map(normEmail_).filter(Boolean);
+    if (list.some(e => !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e))) fail_('관리자 아이디는 이메일 형식이어야 합니다.', 'BAD');
+    if (list.indexOf(me) < 0) fail_('관리자 목록에 지금 로그인한 본인 아이디(' + me + ')가 있어야 합니다.', 'BAD');
+    const signupCode = String(req.signupCode || '').trim().slice(0, 40);
+    const props = PropertiesService.getScriptProperties();
+    props.setProperty('ADMIN_EMAILS', JSON.stringify(list));
+    props.setProperty('SIGNUP_CODE', signupCode);
+    return { settings: settings_() };
+  },
+
+  // 관리자: 로그인 잠금 풀기
+  adminUnlockTeacher(req) {
+    adminAuth_(req);
+    const t = findTeacher_(normEmail_(req.email));
+    if (!t) fail_('교사를 찾을 수 없습니다.', 'NOT_FOUND');
+    saveTeacher_(t, { fails: '0', lockedUntil: '' });
+    return { unlocked: true };
   },
 
   saveClass(req) {
@@ -716,7 +797,7 @@ function hash_(password, salt) {
 
 // 관리자: ADMIN_EMAILS, 비어 있으면 가장 먼저 가입한 교사
 function isAdmin_(email) {
-  const list = ADMIN_EMAILS.map(normEmail_).filter(Boolean);
+  const list = settings_().adminEmails;
   if (list.length) return list.indexOf(email) >= 0;
   const first = rows_('Teachers')[0];
   return !!first && first.email === email;
@@ -735,7 +816,85 @@ function checkApproved_(t) {
 
 // 관리자 알림을 받는 주소: ADMIN_EMAILS, 비어 있으면 가장 먼저 가입한 교사
 function adminEmails_() {
-  return ADMIN_EMAILS.length ? ADMIN_EMAILS.map(normEmail_) : rows_('Teachers').slice(0, 1).map(t => t.email);
+  const list = settings_().adminEmails;
+  return list.length ? list : rows_('Teachers').slice(0, 1).map(t => t.email);
+}
+
+// 서버 설정: 스크립트 속성(관리자 콘솔에서 저장, 코드에 드러나지 않음) → 없으면 코드 맨 위 상수
+function settings_() {
+  let props = {};
+  try { props = PropertiesService.getScriptProperties().getProperties() || {}; } catch (e) { /* 권한 없음 */ }
+  const stored = props.ADMIN_EMAILS != null || props.SIGNUP_CODE != null;
+  return {
+    adminEmails: (props.ADMIN_EMAILS != null ? parseJson_(props.ADMIN_EMAILS, []) : ADMIN_EMAILS).map(normEmail_).filter(Boolean),
+    signupCode: props.SIGNUP_CODE != null ? props.SIGNUP_CODE : SIGNUP_CODE,
+    stored,
+  };
+}
+
+// ---------- 교사 계정 헬퍼 ----------
+
+function clip_(v, n) {
+  return String(v || '').trim().slice(0, n);
+}
+
+// 교사 한 줄 저장 (t 에 changes 를 반영해 전체 열을 씀)
+function saveTeacher_(t, changes) {
+  Object.keys(changes).forEach(k => { t[k] = changes[k]; });
+  const data = SHEETS.Teachers.map(k => String(t[k] == null ? '' : t[k]));
+  const sh = sheet_('Teachers');
+  if (t._row) sh.getRange(t._row, 1, 1, data.length).setValues([data]);
+  else { sh.appendRow(data); t._row = sh.getLastRow(); }
+}
+
+// 비밀번호 확인 + 연속 실패 잠금
+function checkTeacherPassword_(email, password) {
+  const t = findTeacher_(email);
+  const now = new Date();
+  if (t && t.lockedUntil && t.lockedUntil > now.toISOString()) {
+    fail_('비밀번호를 여러 번 틀려 ' + LOGIN_LOCK_MINUTES + '분 동안 로그인이 잠겼습니다. 잠시 뒤 다시 하거나 비밀번호 찾기를 이용하세요.', 'BAD');
+  }
+  if (!t || hash_(password, t.salt) !== t.hash) {
+    if (t) {
+      const fails = Number(t.fails || 0) + 1;
+      saveTeacher_(t, fails >= LOGIN_MAX_FAILS
+        ? { fails: '0', lockedUntil: new Date(now.getTime() + LOGIN_LOCK_MINUTES * 60000).toISOString() }
+        : { fails: String(fails) });
+    }
+    fail_('아이디 또는 비밀번호가 올바르지 않습니다.', 'BAD');
+  }
+  if (t.fails && t.fails !== '0') saveTeacher_(t, { fails: '0', lockedUntil: '' });
+  return t;
+}
+
+function newApprovalCode_() {
+  return String(Math.floor(100000 + Math.random() * 900000));
+}
+
+function uniqueClassCode_() {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  for (let i = 0; i < 50; i++) {
+    let code = '';
+    for (let j = 0; j < 6; j++) code += chars[Math.floor(Math.random() * chars.length)];
+    if (!findClass_(code) && !aliasOf_(code)) return code;
+  }
+  fail_('학급 코드를 만들지 못했습니다. 다시 시도해 주세요.', 'SERVER');
+}
+
+function notifyApprovalRequest_(t, appUrl, again) {
+  notifyAdmins_('[책임플러스] 교사 가입 승인 ' + (again ? '재요청' : '요청') + ': ' + t.name,
+    t.name + ' 선생님(' + t.email + ')이 가입 승인을 ' + (again ? '다시 ' : '') + '요청했습니다.\n\n' +
+    '소속 학교: ' + (t.school || '-') + '\n담당 학급: ' + (t.classInfo || '-') + '\n남긴 말: ' + (t.message || '-') +
+    '\n\n관리자 콘솔(👑 관리자 → 교사 관리)에서 승인 또는 거절해 주세요.' + (appUrl ? '\n관리자 콘솔: ' + appUrl + '#admin' : ''));
+}
+
+function sendApprovalMail_(t, code, cls, appUrl) {
+  return sendMail_(t.email, '[책임플러스] 교사 가입 승인 안내 (승인 코드 ' + code + ')',
+    t.name + ' 선생님, 안녕하세요.\n책임플러스 교사 가입이 승인되었습니다.\n\n' +
+    '■ 승인 코드: ' + code + '\n   처음 로그인할 때 한 번 입력합니다. (본인 확인용)\n' +
+    (cls ? '■ 학급 코드: ' + cls.classCode + '  (' + cls.className + ')\n   학생들이 입장할 때 입력합니다. 학반 설정에서 학생 명단과 역할을 입력해 주세요.\n' : '') +
+    '\n시작하기\n1. 앱에서 교사 → 로그인 (아이디·비밀번호 입력 후 승인 코드 입력)\n2. 내 학급의 「학반 설정」에서 학생 명단 → 역할 → 배정\n3. 학생들에게 앱 주소와 학급 코드 안내 (처음 비밀번호 1234)\n' +
+    (appUrl ? '\n앱 주소: ' + appUrl : '') + '\n\n문의: ' + CONTACT_EMAIL);
 }
 
 function notifyAdmins_(subject, body) {

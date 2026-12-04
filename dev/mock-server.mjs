@@ -12,6 +12,7 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const PORT = Number(process.env.PORT || 8080);
 const sheets = new Map();
 const mails = [];
+const props = {};
 
 const mkSheet = () => {
   const data = [];
@@ -47,7 +48,9 @@ const ctx = {
   Session: { getScriptTimeZone: () => 'Asia/Seoul' },
   LockService: { getScriptLock: () => ({ tryLock: () => true, releaseLock() {} }) },
   MailApp: { sendEmail: (a, b, c) => mails.push(typeof a === 'string' ? { to: a, subject: b, body: c } : a), getRemainingDailyQuota: () => 100 },
-  PropertiesService: { getScriptProperties: () => ({ getProperty: () => null, setProperty() {} }) },
+  PropertiesService: { getScriptProperties: () => ({
+    getProperty: k => (k in props ? props[k] : null), setProperty: (k, v) => { props[k] = String(v); },
+    getProperties: () => ({ ...props }) }) },
   Logger: { log() {} },
   ContentService: { MimeType: { JSON: 'json' }, createTextOutput: t => ({ text: t, setMimeType() { return this; } }) },
 };
