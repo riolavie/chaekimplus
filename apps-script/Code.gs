@@ -25,7 +25,7 @@ const CONTACT_EMAIL = 'riolavie0516@naver.com';
 const SESSION_DAYS = 30;
 
 // 서버 코드 버전. 앱이 이 값으로 서버 코드 업데이트가 필요한지 판단합니다.
-const SERVER_VERSION = 16;
+const SERVER_VERSION = 17;
 
 const SHEETS = {
   // status: '' 또는 approved = 승인됨, pending = 승인 대기, rejected = 거절됨
@@ -47,6 +47,8 @@ const SHEETS = {
   Feedback: ['classCode', 'date', 'studentNo', 'text', 'updatedAt', 'teacherEmail'],
   // 학급 코드를 바꾼 기록: 예전 코드로 전송을 기다리던 평가를 새 학급으로 연결
   ClassAliases: ['oldCode', 'newCode', 'changedAt', 'teacherEmail'],
+  // 메일 발송 기록 (성공·실패 원인 확인용)
+  MailLog: ['sentAt', 'to', 'subject', 'result'],
 };
 
 const STUDENT_SESSION_DAYS = 180;
@@ -167,13 +169,11 @@ const ACTIONS = {
     const sh = sheet_('Resets');
     if (prev) sh.getRange(prev._row, 1, 1, row.length).setValues([row]);
     else sh.appendRow(row);
-    MailApp.sendEmail({
-      to: email,
-      subject: '[책임플러스] 비밀번호 재설정 인증 코드',
-      body: t.name + ' 선생님, 안녕하세요.\n\n비밀번호 재설정 인증 코드: ' + code +
-            '\n\n이 코드는 ' + RESET_MINUTES + '분 동안 유효합니다.\n직접 요청하지 않으셨다면 이 메일을 무시하세요.' +
-            '\n\n문의: ' + CONTACT_EMAIL,
-    });
+    const sent = sendMail_(email, '[책임플러스] 비밀번호 재설정 인증 코드',
+      t.name + ' 선생님, 안녕하세요.\n\n비밀번호 재설정 인증 코드: ' + code +
+      '\n\n이 코드는 ' + RESET_MINUTES + '분 동안 유효합니다.\n직접 요청하지 않으셨다면 이 메일을 무시하세요.' +
+      '\n\n문의: ' + CONTACT_EMAIL);
+    if (!sent.ok) fail_('인증 코드 메일을 보내지 못했습니다. 관리자에게 비밀번호 초기화를 요청해 주세요. (' + CONTACT_EMAIL + ')', 'SERVER');
     return done;
   },
 
@@ -229,6 +229,18 @@ const ACTIONS = {
     if (taken) sheet_('ClassAliases').getRange(taken._row, 1, 1, 2).setValues([['', '']]);
     sheet_('ClassAliases').appendRow([oldCode, newCode, new Date().toISOString(), c.teacherEmail]);
     return { oldCode, newCode, moved, cls: toClass_(findClass_(newCode)) };
+  },
+
+  // 관리자: 테스트 메일 보내기 (관리자 알림 주소로)
+  adminTestMail(req) {
+    const me = adminAuth_(req);
+    const list = adminEmails_();
+    if (list.indexOf(me) < 0) list.push(me);
+    return {
+      results: list.map(to => Object.assign({ to }, sendMail_(to, '[책임플러스] 테스트 메일',
+        '책임플러스 서버에서 보낸 테스트 메일입니다.\n이 메일이 보이면 교사 가입 알림과 비밀번호 찾기 메일도 이 주소로 받을 수 있습니다.' +
+        '\n\n보낸 계정: Apps Script를 배포한 Google 계정'))),
+    };
   },
 
   // 관리자: 전체 현황
@@ -295,6 +307,8 @@ const ACTIONS = {
         classes: classes.filter(c => c.teacherEmail === t.email).length,
       })),
       sheets: Object.keys(SHEETS).map(n => ({ name: n, rows: Math.max(0, sheet_(n).getLastRow() - 1) })),
+      adminEmails: adminEmails_(),
+      mailLog: rows_('MailLog').slice(-15).reverse().map(m => ({ sentAt: m.sentAt, to: m.to, subject: m.subject, result: m.result })),
     };
   },
 
@@ -328,13 +342,11 @@ const ACTIONS = {
       rows_('Sessions').filter(x => x.email === t.email)
         .forEach(x => sessions.getRange(x._row, 3).setValue('1970-01-01T00:00:00.000Z'));
     }
-    try {
-      MailApp.sendEmail(t.email, '[책임플러스] 교사 가입 ' + (status === 'approved' ? '승인 안내' : '결과 안내'),
-        t.name + ' 선생님, 안녕하세요.\n\n' + (status === 'approved'
-          ? '책임플러스 교사 가입이 승인되었습니다. 이제 로그인할 수 있습니다.' + (req.appUrl ? '\n앱 주소: ' + req.appUrl : '')
-          : '책임플러스 교사 가입 신청이 승인되지 않았습니다.') + '\n\n문의: ' + CONTACT_EMAIL);
-    } catch (e) { /* 아이디가 실제 메일 주소가 아니면 생략 */ }
-    return { email: t.email, status };
+    const sent = sendMail_(t.email, '[책임플러스] 교사 가입 ' + (status === 'approved' ? '승인 안내' : '결과 안내'),
+      t.name + ' 선생님, 안녕하세요.\n\n' + (status === 'approved'
+        ? '책임플러스 교사 가입이 승인되었습니다. 이제 로그인할 수 있습니다.' + (req.appUrl ? '\n앱 주소: ' + req.appUrl : '')
+        : '책임플러스 교사 가입 신청이 승인되지 않았습니다.') + '\n\n문의: ' + CONTACT_EMAIL);
+    return { email: t.email, status, mailed: sent.ok };
   },
 
   saveClass(req) {
@@ -721,11 +733,25 @@ function checkApproved_(t) {
   if (t.status === 'rejected') fail_('가입이 승인되지 않은 계정입니다. 관리자에게 문의해 주세요. (' + CONTACT_EMAIL + ')', 'BAD');
 }
 
+// 관리자 알림을 받는 주소: ADMIN_EMAILS, 비어 있으면 가장 먼저 가입한 교사
+function adminEmails_() {
+  return ADMIN_EMAILS.length ? ADMIN_EMAILS.map(normEmail_) : rows_('Teachers').slice(0, 1).map(t => t.email);
+}
+
 function notifyAdmins_(subject, body) {
-  const list = ADMIN_EMAILS.length ? ADMIN_EMAILS : rows_('Teachers').slice(0, 1).map(t => t.email);
-  list.forEach(to => {
-    try { MailApp.sendEmail(to, subject, body); } catch (e) { /* 메일 주소가 아니면 생략 */ }
-  });
+  adminEmails_().forEach(to => sendMail_(to, subject, body));
+}
+
+// 메일 보내기 + 기록. 실패해도 앱 동작은 멈추지 않음
+function sendMail_(to, subject, body) {
+  let result = '성공';
+  try {
+    MailApp.sendEmail(to, subject, body);
+  } catch (e) {
+    result = '실패: ' + e.message;
+  }
+  try { sheet_('MailLog').appendRow([new Date().toISOString(), to, subject, result]); } catch (e) { /* 기록 실패는 무시 */ }
+  return { ok: result === '성공', error: result === '성공' ? '' : result.slice(4) };
 }
 
 function findTeacher_(email) {

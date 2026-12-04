@@ -1,7 +1,7 @@
 'use strict';
 
 // 화면 아래에 표시되는 앱 버전 (sw.js 의 CACHE 버전과 함께 올려주세요)
-const APP_VERSION = 'v18 (2026.11.18)';
+const APP_VERSION = 'v19 (2026.12.04)';
 const APP_VER = APP_VERSION.split(' ')[0];
 
 const SCALE = CONFIG.SCALE; // 높은 점수부터
@@ -1504,6 +1504,31 @@ async function viewAdminConsole(tab = 'overview') {
           <p class="hint">관리자·가입 코드는 Apps Script 코드 맨 위의 <code>ADMIN_EMAILS</code>, <code>SIGNUP_CODE</code>에서 바꿉니다. 바꾼 뒤 <b>배포 관리 → 새 버전</b>으로 배포하세요.</p>
         </section>
       </div>
+      <section class="card" id="mailCard">
+        <h3>📧 메일 알림 점검</h3>
+        <p class="muted small">가입 승인 요청 메일은 아래 <b>관리자 알림 주소</b>로 갑니다. 메일은 Apps Script를 배포한 Google 계정에서 보내집니다.</p>
+        <ul class="list compact">
+          <li><span>관리자 알림 주소</span><b>${esc((d.adminEmails || d.admins).join(', '))}</b></li>
+          <li><span>오늘 남은 발송량</span><b>${d.mailQuota == null ? '<span class="danger">확인 불가 (메일 권한 없음)</span>' : d.mailQuota + '통'}</b></li>
+        </ul>
+        <div class="actions left"><button class="btn sm primary" id="testMail">📨 테스트 메일 보내기</button></div>
+        <div id="testResult"></div>
+        <h4>최근 메일 발송 기록</h4>
+        ${(d.mailLog || []).length ? `<div class="table-wrap"><table>
+          <thead><tr><th>시각</th><th>받는 사람</th><th>제목</th><th>결과</th></tr></thead>
+          <tbody>${d.mailLog.map(m => `<tr><td class="nowrap">${esc(m.sentAt ? fmtTime(m.sentAt) : '')}</td><td>${esc(m.to)}</td>
+            <td>${esc(m.subject.replace('[책임플러스] ', ''))}</td>
+            <td class="${m.result === '성공' ? '' : 'danger'}">${esc(m.result)}</td></tr>`).join('')}</tbody>
+        </table></div>` : '<p class="muted small">아직 기록이 없습니다. (서버 코드 17부터 기록됩니다)</p>'}
+        <details class="small"><summary><b>메일이 안 올 때 확인할 것</b></summary>
+          <ol>
+            <li><b>받는 주소</b>: 위 관리자 알림 주소가 실제로 쓰는 메일함인지 확인하세요. 아니라면 Apps Script 코드 맨 위 <code>ADMIN_EMAILS</code>에 받을 주소(관리자 교사 아이디)를 적고 <b>새 버전</b>으로 배포하세요.</li>
+            <li><b>메일 권한</b>: 발송량이 "확인 불가"이거나 기록에 "실패: …권한(authorization)…"이 보이면, Apps Script 편집기에서 <code>setup</code>을 한 번 실행하고 권한을 <b>허용</b>한 뒤 새 버전으로 배포하세요.</li>
+            <li><b>스팸함</b>: 기록은 "성공"인데 메일이 없으면 스팸함·프로모션함을 확인하고, 보낸 사람을 연락처에 추가하세요. (네이버 메일은 스팸함으로 가는 경우가 많습니다)</li>
+            <li><b>발송 한도</b>: 일반 Google 계정은 하루 약 100통까지 보낼 수 있습니다.</li>
+          </ol>
+        </details>
+      </section>
       <section class="card">
         <h3>데이터 시트</h3>
         <div class="table-wrap"><table>
@@ -1514,6 +1539,17 @@ async function viewAdminConsole(tab = 'overview') {
       </section>`;
     body.querySelector('#goServer').onclick = () => viewServer();
     body.querySelector('#forceUpdate').onclick = forceUpdate;
+    const tm = body.querySelector('#testMail');
+    tm.onclick = () => busy(tm, async () => {
+      const out = body.querySelector('#testResult');
+      try {
+        const r = await api('adminTestMail', { token: state.teacher.token });
+        out.innerHTML = `<ul class="list compact">${r.results.map(x => `<li><span>${esc(x.to)}</span>
+          <b class="${x.ok ? '' : 'danger'}">${x.ok ? '✅ 보냄 — 메일함(스팸함 포함)을 확인하세요' : '❌ ' + esc(x.error)}</b></li>`).join('')}</ul>`;
+      } catch (e) {
+        out.innerHTML = `<p class="notice warn small">${esc(e.code === 'OLD_SERVER' ? '서버 코드를 최신(17)으로 업데이트해야 테스트 메일을 보낼 수 있어요.' : isNetErr(e) ? '인터넷에 연결된 상태에서 보낼 수 있어요.' : e.message)}</p>`;
+      }
+    });
   }
 }
 
